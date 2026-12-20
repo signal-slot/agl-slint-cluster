@@ -1,0 +1,31 @@
+[package]
+name = "layer-check"
+version = "0.1.0"
+edition = "2024"
+description = "Checks the ESP32-P4 target's layered rendering against a single-pass rendering, on a workstation"
+license = "MIT"
+publish = false
+
+[workspace]
+
+# The same Slint, features and patches as the firmware (../Cargo.toml).
+[dependencies]
+slint = { version = "1.19.0", default-features = false, features = [
+    "compat-1-18",
+    "renderer-software",
+    "software-renderer-path",
+    "libm",
+    "unsafe-single-threaded",
+] }
+i-slint-renderer-software = { version = "=1.19.1", default-features = false, features = ["experimental"] }
+
+[build-dependencies]
+slint-build = { version = "1.19.0", features = ["sdf-fonts"] }
+
+[profile.dev]
+opt-level = 3
+debug = true
+
+[patch.crates-io]
+i-slint-renderer-software = { path = "../vendor/i-slint-renderer-software" }
+i-slint-core = { path = "../vendor/i-slint-core" }

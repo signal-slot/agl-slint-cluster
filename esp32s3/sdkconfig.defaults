@@ -1,0 +1,30 @@
+# Waveshare ESP32-S3-AMOLED-1.91: ESP32-S3R8 (8 MB octal PSRAM in the package),
+# 16 MB flash. Memory settings follow Waveshare's ESP-IDF examples.
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+# (The partition table is not set here: espflash writes partitions.csv itself,
+# see flash.sh.)
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_MODE_OCT=y
+CONFIG_SPIRAM_SPEED_80M=y
+# Code and constants (the embedded backdrop is 4 MB of them) run from a copy
+# in PSRAM.
+CONFIG_SPIRAM_FETCH_INSTRUCTIONS=y
+CONFIG_SPIRAM_RODATA=y
+CONFIG_SPIRAM_USE_MALLOC=y
+# Internal RAM is for small things that are touched all the time; everything
+# of 256 bytes and more goes to PSRAM (see ../esp32p4/sdkconfig.defaults).
+CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=256
+
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
+CONFIG_ESP32S3_DATA_CACHE_64KB=y
+CONFIG_ESP32S3_DATA_CACHE_LINE_64B=y
+CONFIG_ESP32S3_INSTRUCTION_CACHE_32KB=y
+
+# The console is the USB-C port (USB Serial/JTAG), which is also how it flashes.
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
+
+# The whole UI is rendered by the CPU.
+CONFIG_COMPILER_OPTIMIZATION_PERF=y
+CONFIG_FREERTOS_HZ=1000
+# Slint renders the item tree recursively, from the main task.
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=65536

@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 Signal Slot Inc.
 
-import { Theme } from "theme.slint";
+import { Theme, RenderPass } from "theme.slint";
 import { ArcStroke, TickRing } from "gauge-parts.slint";
 import { CenteredText, ValueUnit } from "widgets.slint";
 import { Telltale, TurnArrow } from "telltales.slint";
+
+export { RenderPass }
 
 // EV instrument cluster.
 //
@@ -128,18 +130,18 @@ export component AppWindow inherits Window {
             width: Theme.canvas-width;
             height: Theme.canvas-height;
 
-        Image {
+        if RenderPass.below: Image {
             x: 0; y: 0; width: 100%; height: 100%;
             source: @image-url("assets/backdrop-plate.png");
             image-fit: fill;
         }
 
         // Vector glow rings on the (ring-free) backdrop -- no mask needed.
-        Image {
+        if RenderPass.below: Image {
             x: Theme.left-cx - 300px; y: Theme.left-cy - 300px; width: 600px; height: 600px;
             source: @image-url("assets/ring-left.svg");
         }
-        Image {
+        if RenderPass.below: Image {
             x: Theme.right-cx - 300px; y: Theme.right-cy - 300px; width: 600px; height: 600px;
             source: @image-url("assets/ring-right.svg");
         }
@@ -153,6 +155,7 @@ export component AppWindow inherits Window {
         // lit (ISO colours + a soft halo); off lamps fade out but keep their
         // slot, so nothing shifts. Turn arrows sit at the ends.
         HorizontalLayout {
+            visible: RenderPass.live;
             x: 0; width: 100%; y: 26px; height: 48px;
             alignment: center;
             spacing: 7px;
@@ -171,12 +174,14 @@ export component AppWindow inherits Window {
         }
 
         // ---------------- status bar ----------------
-        CenteredText { text: root.time; size: 24.38px; cx: 765.94px; cy: 82.81px; }
+        CenteredText { visible: RenderPass.live; text: root.time; size: 24.38px; cx: 765.94px; cy: 82.81px; }
         CenteredText {
+            visible: RenderPass.live;
             text: root.gear; size: 33.75px; weight: 300;
             ink: Theme.gear-blue; cx: 956.25px; cy: 82.81px;
         }
         Rectangle {
+            visible: RenderPass.live;
             x: 988.12px; y: 70.62px; width: 90px; height: 25.31px;
             border-width: 0.94px;
             border-color: root.ready ? Theme.ready-green : Theme.text-dim;
@@ -186,8 +191,8 @@ export component AppWindow inherits Window {
                 font-size: 17.81px;
             }
         }
-        CenteredText { text: root.outside-temp + "°C"; size: 23.44px; cx: 1167.19px; cy: 82.81px; }
-        Rectangle {
+        CenteredText { visible: RenderPass.live; text: root.outside-temp + "°C"; size: 23.44px; cx: 1167.19px; cy: 82.81px; }
+        if RenderPass.below: Rectangle {
             x: 656.25px; y: 134.06px; width: 600px; height: 0.94px;
             background: @linear-gradient(90deg,
                 #ffffff00 0%, #ffffff4d 22%, #ffffff59 50%, #ffffff4d 78%, #ffffff00 100%);
@@ -195,10 +200,11 @@ export component AppWindow inherits Window {
 
         // ---------------- speed ----------------
         CenteredText {
+            visible: RenderPass.live;
             text: Math.round(root.speed-shown); size: 82.5px; weight: 200;
             cx: 956.25px; cy: 195.94px;
         }
-        CenteredText {
+        if RenderPass.below: CenteredText {
             text: "km/h"; size: 16.88px; ink: Theme.text-secondary;
             cx: 957.19px; cy: 252.19px;
         }
@@ -209,12 +215,20 @@ export component AppWindow inherits Window {
         // concentric rings (outer brightest); the along-the-arc climb is a
         // conic gradient per ring, centred on the dial -- so one arc carries
         // the whole fade. Note mix(other, factor) weights SELF by factor.
-        for k in 5: ArcStroke {
-            x: Theme.left-cx - 281.25px; y: Theme.left-cy - 281.25px;
-            width: 562.5px; height: 562.5px;
-            radius: 200.13px + 1.99px * k;
+        //
+        // An ArcStroke is only as large as its arc needs (radius + half the
+        // thickness, here 215px each way from the centre), not as large as
+        // the dial: the software renderer rasterises a Path over its whole
+        // element, so a box that is too generous is paid for on every frame.
+        //
+        // The unlit track is the same five rings in one colour, which is one
+        // band: drawn as a single arc spanning all five.
+        if RenderPass.below: ArcStroke {
+            x: Theme.left-cx - 215px; y: Theme.left-cy - 215px;
+            width: 430px; height: 430px;
+            radius: 200.13px + 1.99px * 2;
             start-angle: root.left-a0; end-angle: root.left-a1;
-            thickness: 4.5px;
+            thickness: 4.5px + 1.99px * 4;
             stroke-brush: #141a22;
         }
         // Centre-zero power meter: the fill grows from 12 o'clock (0) to the
@@ -225,6 +239,7 @@ export component AppWindow inherits Window {
         // active leading edge) is the gradient itself -- no per-segment
         // tessellation. The 5 rings only carry the radial softness.
         for k in 5: ArcStroke {
+            visible: RenderPass.live;
             property <float> t: k / 4;
             // Radial ramp measured off the reference (outer ring brightest).
             property <float> radial: 0.62 + 0.38 * Math.pow(self.t, 1.7);
@@ -240,8 +255,8 @@ export component AppWindow inherits Window {
             property <color> s1: self.pwr ? self.edge : self.tail;
             property <angle> from-a: self.pwr ? 0deg : root.charge-shown * 1deg;
             property <angle> span-a: (self.pwr ? root.charge-shown : -root.charge-shown) * 1deg;
-            x: Theme.left-cx - 281.25px; y: Theme.left-cy - 281.25px;
-            width: 562.5px; height: 562.5px;
+            x: Theme.left-cx - 215px; y: Theme.left-cy - 215px;
+            width: 430px; height: 430px;
             radius: 200.13px + 1.99px * k;
             start-angle: Math.min(0, root.charge-shown);
             end-angle: Math.max(0, root.charge-shown);
@@ -254,7 +269,7 @@ export component AppWindow inherits Window {
         }
 
         // Graduations, outside the band.
-        TickRing {
+        if RenderPass.above: TickRing {
             x: Theme.left-cx - 281.25px; y: Theme.left-cy - 281.25px;
             width: 562.5px; height: 562.5px;
             // Measured: the graduations occupy r=222..236, just outside the
@@ -265,25 +280,27 @@ export component AppWindow inherits Window {
             minor-color: #2e3742; major-color: #5c6874;
         }
         // Zero marker at 12 o'clock -- the centre of the power/charge scale.
-        Rectangle {
+        if RenderPass.above: Rectangle {
             x: Theme.left-cx - 1.41px; y: Theme.left-cy - 225px;
             width: 2.81px; height: 18.75px; background: #cfd8e2;
         }
-        CenteredText { text: @tr("CHARGE"); size: 15px; letter-spacing: 0.38px; ink: Theme.text-secondary; cx: Theme.left-cx - 145.31px; cy: Theme.left-cy - 194.06px; }
-        CenteredText { text: @tr("POWER"); size: 15px; letter-spacing: 0.38px; ink: Theme.text-secondary; cx: Theme.left-cx + 148.12px; cy: Theme.left-cy - 194.06px; }
-        CenteredText { text: @tr("REGEN"); size: 14.06px; letter-spacing: 0.19px; ink: Theme.text-secondary; cx: Theme.left-cx - 162.19px; cy: Theme.left-cy + 183.75px; }
+        if RenderPass.below: CenteredText { text: @tr("CHARGE"); size: 15px; letter-spacing: 0.38px; ink: Theme.text-secondary; cx: Theme.left-cx - 145.31px; cy: Theme.left-cy - 194.06px; }
+        if RenderPass.below: CenteredText { text: @tr("POWER"); size: 15px; letter-spacing: 0.38px; ink: Theme.text-secondary; cx: Theme.left-cx + 148.12px; cy: Theme.left-cy - 194.06px; }
+        if RenderPass.below: CenteredText { text: @tr("REGEN"); size: 14.06px; letter-spacing: 0.19px; ink: Theme.text-secondary; cx: Theme.left-cx - 162.19px; cy: Theme.left-cy + 183.75px; }
 
-        CenteredText { text: @tr("ECO ZONE"); size: 15px; letter-spacing: 0.56px; ink: Theme.text-secondary; cx: Theme.left-cx; cy: Theme.left-cy - 90.94px; }
-        Rectangle { x: Theme.left-cx - 0.7px; y: Theme.left-cy - 63.75px; width: 1.41px; height: 10.31px; background: Theme.text-dim; }
+        if RenderPass.below: CenteredText { text: @tr("ECO ZONE"); size: 15px; letter-spacing: 0.56px; ink: Theme.text-secondary; cx: Theme.left-cx; cy: Theme.left-cy - 90.94px; }
+        if RenderPass.below: Rectangle { x: Theme.left-cx - 0.7px; y: Theme.left-cy - 63.75px; width: 1.41px; height: 10.31px; background: Theme.text-dim; }
         ValueUnit {
+            visible: RenderPass.live;
             value: Math.round(root.efficiency-shown); unit: "%";
             value-size: 64.69px; value-weight: 200; unit-size: 23.44px;
             unit-color: Theme.text-primary; gap: 2.81px; unit-lift: 8.44px;
             cx: Theme.left-cx; cy: Theme.left-cy - 15.94px;
         }
-        CenteredText { text: @tr("EV EFFICIENCY"); size: 16.88px; letter-spacing: 0.19px; ink: Theme.text-secondary; cx: Theme.left-cx; cy: Theme.left-cy + 37.5px; }
+        if RenderPass.below: CenteredText { text: @tr("EV EFFICIENCY"); size: 16.88px; letter-spacing: 0.19px; ink: Theme.text-secondary; cx: Theme.left-cx; cy: Theme.left-cy + 37.5px; }
 
         ValueUnit {
+            visible: RenderPass.live;
             value: root.range-km; unit: "km";
             value-size: 26.25px; unit-size: 17.81px; gap: 5.62px;
             cx: Theme.left-cx; cy: Theme.left-cy + 141.56px;
@@ -294,8 +311,9 @@ export component AppWindow inherits Window {
         // runs out to about 120 km/h while the digits read 68, which is simply
         // wrong for a speedometer, so the code takes the honest reading.
         ArcStroke {
-            x: Theme.right-cx - 300px; y: Theme.right-cy - 300px;
-            width: 600px; height: 600px;
+            visible: RenderPass.live;
+            x: Theme.right-cx - 220px; y: Theme.right-cy - 220px;
+            width: 440px; height: 440px;
             radius: 204px;
             start-angle: root.dial-a0;
             end-angle: root.speed-angle;
@@ -315,9 +333,10 @@ export component AppWindow inherits Window {
         }
         // Bloom, now that the plate no longer carries the reference's glow.
         for b in 7: ArcStroke {
+            visible: RenderPass.live;
             property <float> k: b / 6;
-            x: Theme.right-cx - 300px; y: Theme.right-cy - 300px;
-            width: 600px; height: 600px;
+            x: Theme.right-cx - 220px; y: Theme.right-cy - 220px;
+            width: 440px; height: 440px;
             radius: 204px;
             start-angle: root.speed-angle - (root.speed-angle - root.dial-a0) * (0.55 - 0.07 * b);
             end-angle: root.speed-angle;
@@ -328,7 +347,7 @@ export component AppWindow inherits Window {
         // Graduations: 5 km/h apart, every fourth one long, so they line up
         // with the numbers. The reference's ring is neither evenly spaced nor
         // circular; that is an artefact of how the image was made.
-        TickRing {
+        if RenderPass.above: TickRing {
             x: Theme.right-cx - 300px; y: Theme.right-cy - 300px;
             width: 600px; height: 600px;
             radius: 208px;
@@ -339,36 +358,41 @@ export component AppWindow inherits Window {
         }
 
         // Scale numbers on a true circle, evenly spaced.
-        for n in 13: CenteredText {
-            property <float> a: root.dial-a0 + root.dial-sweep * n / 12;
-            text: n * 20;
-            size: 20.62px;
-            ink: Theme.text-secondary;
-            cx: Theme.right-cx + 142.5px * Math.sin(self.a * 1deg);
-            cy: Theme.right-cy - 142.5px * Math.cos(self.a * 1deg);
+        if RenderPass.below: Rectangle {
+            for n in 13: CenteredText {
+                property <float> a: root.dial-a0 + root.dial-sweep * n / 12;
+                text: n * 20;
+                size: 20.62px;
+                ink: Theme.text-secondary;
+                cx: Theme.right-cx + 142.5px * Math.sin(self.a * 1deg);
+                cy: Theme.right-cy - 142.5px * Math.cos(self.a * 1deg);
+            }
         }
 
-        CenteredText { text: @tr("DRIVE INFO"); size: 15px; letter-spacing: 0.19px; ink: Theme.text-secondary; cx: Theme.right-cx; cy: Theme.right-cy - 76.88px; }
-        CenteredText { text: @tr("AVG. EFFICIENCY"); size: 16.88px; ink: Theme.text-secondary; cx: Theme.right-cx; cy: Theme.right-cy - 46.88px; }
+        if RenderPass.below: CenteredText { text: @tr("DRIVE INFO"); size: 15px; letter-spacing: 0.19px; ink: Theme.text-secondary; cx: Theme.right-cx; cy: Theme.right-cy - 76.88px; }
+        if RenderPass.below: CenteredText { text: @tr("AVG. EFFICIENCY"); size: 16.88px; ink: Theme.text-secondary; cx: Theme.right-cx; cy: Theme.right-cy - 46.88px; }
         ValueUnit {
+            visible: RenderPass.live;
             value: root.avg-efficiency; unit: "km/kWh";
             value-size: 30.94px; value-weight: 300; unit-size: 15px;
             gap: 4.69px; unit-lift: 3.75px;
             cx: Theme.right-cx; cy: Theme.right-cy - 15.94px;
         }
-        CenteredText { text: @tr("DRIVE TIME"); size: 16.88px; ink: Theme.text-secondary; cx: Theme.right-cx; cy: Theme.right-cy + 30.94px; }
-        CenteredText { text: root.drive-time; size: 27.19px; weight: 300; cx: Theme.right-cx; cy: Theme.right-cy + 62.81px; }
+        if RenderPass.below: CenteredText { text: @tr("DRIVE TIME"); size: 16.88px; ink: Theme.text-secondary; cx: Theme.right-cx; cy: Theme.right-cy + 30.94px; }
+        CenteredText { visible: RenderPass.live; text: root.drive-time; size: 27.19px; weight: 300; cx: Theme.right-cx; cy: Theme.right-cy + 62.81px; }
 
-        CenteredText { text: @tr("ODO"); size: 15.94px; letter-spacing: 0.38px; ink: Theme.text-secondary; cx: Theme.right-cx - 51.56px; cy: Theme.right-cy + 144.38px; }
+        if RenderPass.below: CenteredText { text: @tr("ODO"); size: 15.94px; letter-spacing: 0.38px; ink: Theme.text-secondary; cx: Theme.right-cx - 51.56px; cy: Theme.right-cy + 144.38px; }
         ValueUnit {
+            visible: RenderPass.live;
             value: root.odo; unit: "km";
             value-size: 19.69px; unit-size: 13.12px; gap: 3.75px;
             cx: Theme.right-cx + 51.56px; cy: Theme.right-cy + 143.44px;
         }
-        CenteredText { text: "km/h"; size: 15.94px; ink: Theme.text-secondary; cx: Theme.right-cx + 177.19px; cy: Theme.right-cy + 184.69px; }
+        if RenderPass.below: CenteredText { text: "km/h"; size: 15.94px; ink: Theme.text-secondary; cx: Theme.right-cx + 177.19px; cy: Theme.right-cy + 184.69px; }
 
         // Battery charge fill inside the backdrop's battery frame (bottom-left).
         Rectangle {
+            visible: RenderPass.live;
             x: 129px; y: 571px; width: 295px; height: 22px; border-radius: 4px;
             Rectangle {
                 x: 0; y: 0; width: max(6px, parent.width * root.battery-shown); height: parent.height;
@@ -378,6 +402,7 @@ export component AppWindow inherits Window {
         }
         // Fuel level fill inside the backdrop's fuel frame (bottom-right), 5 segments.
         Rectangle {
+            visible: RenderPass.live;
             x: 1543px; y: 576px; width: 260px; height: 21px;
             for s in 5: Rectangle {
                 property <float> seg-start: s / 5;
@@ -388,7 +413,7 @@ export component AppWindow inherits Window {
         }
 
         // ---------------- centre panels ----------------
-        Path {
+        if RenderPass.below: Path {
             x: 675px; y: 277.5px; width: 69.38px; height: 25.31px;
             viewbox-x: 0; viewbox-y: 0; viewbox-width: 74; viewbox-height: 27;
             stroke: Theme.accent; stroke-width: 2.06px;
@@ -397,7 +422,7 @@ export component AppWindow inherits Window {
             MoveTo { x: 64; y: 25; }
             LineTo { x: 52; y: 2; }
         }
-        Path {
+        if RenderPass.below: Path {
             x: 695.62px; y: 283.12px; width: 28.12px; height: 18.75px;
             viewbox-x: 0; viewbox-y: 0; viewbox-width: 30; viewbox-height: 20;
             fill: Theme.accent;
@@ -409,32 +434,33 @@ export component AppWindow inherits Window {
             LineTo { x: 4; y: 18; }
             Close { }
         }
-        Rectangle { x: 660.94px; y: 308.44px; width: 150px; height: 0.94px; background: #ffffff26; }
-        CenteredText { text: @tr("LTA"); size: 17.81px; cx: 691.88px; cy: 329.06px; }
-        CenteredText { text: root.lta-on ? "ON" : "OFF"; size: 17.81px; ink: root.lta-on ? Theme.text-primary : Theme.text-dim; cx: 779.06px; cy: 329.06px; }
-        Rectangle { x: 660.94px; y: 339.38px; width: 150px; height: 0.94px; background: #ffffff26; }
-        CenteredText { text: @tr("LCA"); size: 17.81px; cx: 694.69px; cy: 359.06px; }
-        CenteredText { text: root.lca-on ? "ON" : "OFF"; size: 17.81px; ink: root.lca-on ? Theme.text-primary : Theme.text-dim; cx: 779.06px; cy: 359.06px; }
-        Rectangle { x: 660.94px; y: 370.31px; width: 150px; height: 0.94px; background: #ffffff26; }
-        Rectangle {
+        if RenderPass.below: Rectangle { x: 660.94px; y: 308.44px; width: 150px; height: 0.94px; background: #ffffff26; }
+        if RenderPass.below: CenteredText { text: @tr("LTA"); size: 17.81px; cx: 691.88px; cy: 329.06px; }
+        CenteredText { visible: RenderPass.live; text: root.lta-on ? "ON" : "OFF"; size: 17.81px; ink: root.lta-on ? Theme.text-primary : Theme.text-dim; cx: 779.06px; cy: 329.06px; }
+        if RenderPass.below: Rectangle { x: 660.94px; y: 339.38px; width: 150px; height: 0.94px; background: #ffffff26; }
+        if RenderPass.below: CenteredText { text: @tr("LCA"); size: 17.81px; cx: 694.69px; cy: 359.06px; }
+        CenteredText { visible: RenderPass.live; text: root.lca-on ? "ON" : "OFF"; size: 17.81px; ink: root.lca-on ? Theme.text-primary : Theme.text-dim; cx: 779.06px; cy: 359.06px; }
+        if RenderPass.below: Rectangle { x: 660.94px; y: 370.31px; width: 150px; height: 0.94px; background: #ffffff26; }
+        if RenderPass.below: Rectangle {
             x: 669.38px; y: 380.62px; width: 22.5px; height: 22.5px;
             border-width: 1.88px; border-color: Theme.text-primary; border-radius: 11.25px;
         }
-        Rectangle { x: 675px; y: 390px; width: 11.25px; height: 2.81px; background: Theme.text-primary; border-radius: 1.41px; }
+        if RenderPass.below: Rectangle { x: 675px; y: 390px; width: 11.25px; height: 2.81px; background: Theme.text-primary; border-radius: 1.41px; }
         ValueUnit {
+            visible: RenderPass.live;
             value: root.cruise-speed; unit: "km/h";
             value-size: 19.69px; unit-size: 14.06px; gap: 2.81px;
             cx: 750px; cy: 391.88px;
         }
 
-        Path {
+        if RenderPass.below: Path {
             x: 1172.81px; y: 282.19px; width: 63.75px; height: 61.88px;
             viewbox-x: 0; viewbox-y: 0; viewbox-width: 68; viewbox-height: 66;
             stroke: Theme.text-primary; stroke-width: 5.62px;
             MoveTo { x: 12; y: 62; }
             CubicTo { control-1-x: 14; control-1-y: 32; control-2-x: 34; control-2-y: 24; x: 46; y: 20; }
         }
-        Path {
+        if RenderPass.below: Path {
             x: 1172.81px; y: 282.19px; width: 63.75px; height: 61.88px;
             viewbox-x: 0; viewbox-y: 0; viewbox-width: 68; viewbox-height: 66;
             fill: Theme.text-primary;
@@ -444,13 +470,14 @@ export component AppWindow inherits Window {
             Close { }
         }
         ValueUnit {
+            visible: RenderPass.live;
             value: root.turn-distance; unit: "km";
             value-size: 28.12px; value-weight: 300; unit-size: 14.06px; unit-lift: 2.81px; gap: 3.75px;
             cx: 1192.5px; cy: 366.56px;
         }
-        CenteredText { text: root.turn-street; size: 18.75px; ink: Theme.text-secondary; cx: 1187.81px; cy: 399.38px; }
+        CenteredText { visible: RenderPass.live; text: root.turn-street; size: 18.75px; ink: Theme.text-secondary; cx: 1187.81px; cy: 399.38px; }
 
-        CenteredText {
+        if RenderPass.below: CenteredText {
             text: root.brand; size: 18.75px; letter-spacing: 14.06px;
             ink: #8a939e; cx: 963.75px; cy: 585px;
         }

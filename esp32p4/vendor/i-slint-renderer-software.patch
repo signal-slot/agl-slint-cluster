@@ -1,0 +1,744 @@
+--- a/api.rs
++++ b/api.rs
+@@ -8,6 +8,7 @@
+     PremultipliedRgbaColor, Rgb565BigEndianPixel, Rgb565Pixel, TargetPixel,
+ };
+ pub use crate::minimal_software_window::MinimalSoftwareWindow;
++pub use crate::parallel::{ParallelRunner, set_parallel_runner};
+ #[cfg(feature = "experimental")]
+ pub use crate::target_pixel_buffer::{
+     DrawRectangleArgs, DrawTextureArgs, TargetPixelBuffer, TexturePixelFormat,
+@@ -97,10 +98,9 @@
+ pub(crate) const PHYSICAL_REGION_MAX_SIZE: usize = DirtyRegion::MAX_COUNT;
+ // cbindgen can't understand associated const correctly, so hardcode the value
+ #[cfg(cbindgen)]
+-pub const PHYSICAL_REGION_MAX_SIZE: usize = 3;
++pub const PHYSICAL_REGION_MAX_SIZE: usize = 8;
+ const _: () = {
+-    assert!(PHYSICAL_REGION_MAX_SIZE == 3);
+-    assert!(DirtyRegion::MAX_COUNT == 3);
++    assert!(PHYSICAL_REGION_MAX_SIZE == DirtyRegion::MAX_COUNT);
+ };
+ 
+ /// Represents a rectangular region on the screen, used for partial rendering.
+--- a/lib.rs
++++ b/lib.rs
+@@ -21,6 +21,7 @@
+ mod fixed;
+ mod fonts;
+ mod minimal_software_window;
++mod parallel;
+ #[cfg(feature = "path")]
+ mod path;
+ mod scene;
+@@ -593,6 +594,8 @@
+                 dirty_region: Default::default(),
+                 scale_factor: factor,
+                 clips: Vec::new(),
++                #[cfg(feature = "path")]
++                pending_paths: Vec::new(),
+             },
+             rotation,
+             #[cfg(feature = "systemfonts")]
+@@ -650,6 +653,8 @@
+                     }
+                 }
+ 
++                renderer.actual_renderer.processor.flush_paths();
++
+                 if partial {
+                     post_render(&mut renderer);
+                 } else {
+@@ -1904,9 +1909,23 @@
+     scale_factor: ScaleFactor,
+     /// Reused by every command, so drawing doesn't allocate.
+     clips: Vec<ShapeClip>,
++    /// Paths that have been asked for but not drawn yet. Paths that follow
++    /// one another are drawn together, on two cores (see `parallel`); anything
++    /// else that draws, and the end of the frame, draws them first.
++    #[cfg(feature = "path")]
++    pending_paths: Vec<path::PathJob>,
+ }
+ 
+ impl<B: target_pixel_buffer::TargetPixelBuffer> RenderToBuffer<'_, B> {
++    /// Draw the paths that were put off, in the order they were asked for.
++    fn flush_paths(&mut self) {
++        #[cfg(feature = "path")]
++        if !self.pending_paths.is_empty() {
++            path::draw_jobs(&self.pending_paths, self.buffer);
++            self.pending_paths.clear();
++        }
++    }
++
+     fn foreach_ranges(
+         &mut self,
+         geometry: &PhysicalRect,
+@@ -1995,6 +2014,7 @@
+         texture: SceneTexture<'static>,
+         rounded_clips: &[RoundedClip],
+     ) {
++        self.flush_paths();
+         self.draw_clipped(geometry, rounded_clips, None, &texture);
+     }
+ 
+@@ -2004,6 +2024,7 @@
+         command: SharedBufferCommand,
+         rounded_clips: &[RoundedClip],
+     ) {
++        self.flush_paths();
+         self.draw_clipped(geometry, rounded_clips, None, &command.as_texture());
+     }
+ 
+@@ -2013,6 +2034,7 @@
+         clip: PhysicalRect,
+         rounded_clips: &[RoundedClip],
+     ) {
++        self.flush_paths();
+         if hook_can_draw(rounded_clips, || {
+             let geometry = euclid::rect::<i32, PhysicalPx>(
+                 texture.dst_x as _,
+@@ -2039,6 +2061,7 @@
+         clip: PhysicalRect,
+         rounded_clips: &[RoundedClip],
+     ) {
++        self.flush_paths();
+         if hook_can_draw(rounded_clips, || {
+             args.geometry()
+                 .round_out()
+@@ -2059,6 +2082,7 @@
+         rr: RoundedRectangle,
+         rounded_clips: &[RoundedClip],
+     ) {
++        self.flush_paths();
+         self.draw_clipped(geometry, rounded_clips, None, &rr);
+     }
+ 
+@@ -2068,6 +2092,7 @@
+         color: PremultipliedRgbaColor,
+         rounded_clips: &[RoundedClip],
+     ) {
++        self.flush_paths();
+         self.draw_clipped(geometry, rounded_clips, None, &draw_functions::SolidColor(color));
+     }
+ 
+@@ -2078,6 +2103,7 @@
+         rounded_clips: &[RoundedClip],
+         clip: Option<ShapeClip>,
+     ) {
++        self.flush_paths();
+         self.draw_clipped(geometry, rounded_clips, clip, &g);
+     }
+     fn process_radial_gradient(
+@@ -2087,6 +2113,7 @@
+         rounded_clips: &[RoundedClip],
+         clip: Option<ShapeClip>,
+     ) {
++        self.flush_paths();
+         self.draw_clipped(geometry, rounded_clips, clip, &g);
+     }
+     fn process_conic_gradient(
+@@ -2096,6 +2123,7 @@
+         rounded_clips: &[RoundedClip],
+         clip: Option<ShapeClip>,
+     ) {
++        self.flush_paths();
+         self.draw_clipped(geometry, rounded_clips, clip, &g);
+     }
+     fn process_box_shadow(
+@@ -2104,6 +2132,7 @@
+         shadow: BoxShadowCommand,
+         rounded_clips: &[RoundedClip],
+     ) {
++        self.flush_paths();
+         self.draw_clipped(geometry, rounded_clips, None, &shadow);
+     }
+ 
+@@ -2117,16 +2146,29 @@
+         fill_rule: FillRule,
+         rounded_clips: &[RoundedClip],
+     ) {
+-        path::render_filled_path(
+-            &commands,
++        let region = self.dirty_region.intersection(&clip_geometry);
++        if !rounded_clips.is_empty() {
++            // Rounded clips are not carried along with a put-off path.
++            self.flush_paths();
++            path::render_filled_path(
++                &commands,
++                &path_geometry,
++                &region,
++                rounded_clips,
++                &mut self.clips,
++                &paint,
++                fill_rule,
++                self.buffer,
++            );
++            return;
++        }
++        self.pending_paths.extend(path::PathJob::filled(
++            commands,
+             &path_geometry,
+-            &self.dirty_region.intersection(&clip_geometry),
+-            rounded_clips,
+-            &mut self.clips,
+-            &paint,
++            &region,
++            paint,
+             fill_rule,
+-            self.buffer,
+-        );
++        ));
+     }
+ 
+     #[cfg(feature = "path")]
+@@ -2139,16 +2181,29 @@
+         stroke_style: path::StrokeStyle<'_>,
+         rounded_clips: &[RoundedClip],
+     ) {
+-        path::render_stroked_path(
+-            &commands,
++        let region = self.dirty_region.intersection(&clip_geometry);
++        if !rounded_clips.is_empty() {
++            // Rounded clips are not carried along with a put-off path.
++            self.flush_paths();
++            path::render_stroked_path(
++                &commands,
++                &path_geometry,
++                &region,
++                rounded_clips,
++                &mut self.clips,
++                &paint,
++                stroke_style,
++                self.buffer,
++            );
++            return;
++        }
++        self.pending_paths.extend(path::PathJob::stroked(
++            commands,
+             &path_geometry,
+-            &self.dirty_region.intersection(&clip_geometry),
+-            rounded_clips,
+-            &mut self.clips,
+-            &paint,
++            &region,
++            paint,
+             stroke_style,
+-            self.buffer,
+-        );
++        ));
+     }
+ }
+ 
+@@ -3940,8 +3995,11 @@
+         dirty_region: PhysicalRegion { rectangles, count: region.len() },
+         scale_factor,
+         clips: Vec::new(),
++        #[cfg(feature = "path")]
++        pending_paths: Vec::new(),
+     };
+     draw(&mut processor);
++    processor.flush_paths();
+     data
+ }
+ 
+--- a/parallel.rs
++++ b/parallel.rs
+@@ -0,0 +1,122 @@
++// Copyright © SixtyFPS GmbH <info@slint.dev>
++// SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0
++
++//! Running part of a frame on a second CPU core.
++//!
++//! The renderer has no threads of its own (it is `no_std`). An application
++//! with a second core to spare gives it a way to run a piece of work on two
++//! cores at once with [`set_parallel_runner`]; without one the two halves run
++//! one after the other, with the same result.
++//!
++//! Only work that touches nothing of Slint's own state runs this way: the
++//! rasterisation of path masks and their painting into the frame buffer.
++
++#![allow(unsafe_code)]
++
++use crate::draw_functions::TargetPixel;
++use core::sync::atomic::{AtomicPtr, Ordering};
++
++/// Runs `work(0)` and `work(1)`, on two cores at the same time if it can, and
++/// returns when both have returned. See [`set_parallel_runner`].
++pub type ParallelRunner = fn(work: &(dyn Fn(usize) + Sync));
++
++static RUNNER: AtomicPtr<()> = AtomicPtr::new(core::ptr::null_mut());
++
++/// Lets the software renderer use a second CPU core for path drawing.
++///
++/// `runner` is called from the thread that renders, with work that it must
++/// call twice, as `work(0)` and `work(1)`, each exactly once -- typically
++/// `work(0)` on the calling thread and `work(1)` on a thread kept ready on
++/// another core -- and it must not return before both calls have. The work
++/// does not call back into Slint.
++pub fn set_parallel_runner(runner: ParallelRunner) {
++    RUNNER.store(runner as *mut (), Ordering::Release);
++}
++
++/// Run `work(0)` and `work(1)`, in parallel when a runner is set.
++pub(crate) fn run(work: &(dyn Fn(usize) + Sync)) {
++    let runner = RUNNER.load(Ordering::Acquire);
++    if runner.is_null() {
++        work(0);
++        work(1);
++    } else {
++        // Safety: only `set_parallel_runner` stores to RUNNER, and it stores a
++        // `ParallelRunner`.
++        let runner: ParallelRunner = unsafe { core::mem::transmute(runner) };
++        runner(work);
++    }
++}
++
++/// How many pieces `run` splits work into.
++pub(crate) const WORKERS: usize = 2;
++
++/// Something that is shared by the two workers although its type does not
++/// allow it, because of how they use it (said where it is made).
++pub(crate) struct Shared<T>(T);
++
++unsafe impl<T> Sync for Shared<T> {}
++
++impl<T> Shared<T> {
++    /// Safety: the caller sees to it that the workers' use of the value is
++    /// free of data races.
++    pub(crate) unsafe fn new(value: T) -> Self {
++        Self(value)
++    }
++
++    pub(crate) fn get(&self) -> &T {
++        &self.0
++    }
++}
++
++/// A slot that one worker fills and that is read after `run` has returned.
++pub(crate) struct Slot<T>(core::cell::UnsafeCell<Option<T>>);
++
++unsafe impl<T> Sync for Slot<T> {}
++
++impl<T> Slot<T> {
++    pub(crate) fn empty() -> Self {
++        Self(core::cell::UnsafeCell::new(None))
++    }
++
++    /// Safety: no other access to this slot at the same time.
++    pub(crate) unsafe fn fill(&self, value: T) {
++        unsafe { *self.0.get() = Some(value) }
++    }
++
++    pub(crate) fn into_inner(self) -> Option<T> {
++        self.0.into_inner()
++    }
++}
++
++/// Lines of a pixel buffer, fetched from it on the rendering thread, that a
++/// worker draws into. Two workers each have one over the same lines and keep
++/// to different lines.
++pub(crate) struct Lines<'a, T> {
++    /// (pixels, length) of the lines from `first` on.
++    lines: &'a [(*mut T, usize)],
++    first: usize,
++    /// Lines in the whole buffer.
++    total: usize,
++}
++
++impl<'a, T> Lines<'a, T> {
++    /// Safety: for the life of the result, each line is only accessed through
++    /// it, and by one worker.
++    pub(crate) unsafe fn new(lines: &'a [(*mut T, usize)], first: usize, total: usize) -> Self {
++        Self { lines, first, total }
++    }
++}
++
++impl<T: TargetPixel> crate::target_pixel_buffer::TargetPixelBuffer for Lines<'_, T> {
++    type TargetPixel = T;
++
++    fn line_slice(&mut self, line_number: usize) -> &mut [T] {
++        let (pixels, len) = self.lines[line_number - self.first];
++        // Safety: see `new`.
++        unsafe { core::slice::from_raw_parts_mut(pixels, len) }
++    }
++
++    fn num_lines(&self) -> usize {
++        self.total
++    }
++}
+--- a/path.rs
++++ b/path.rs
+@@ -88,28 +88,272 @@
+         return;
+     }
+ 
+-    // The mask is always rendered at the full path size: rasterizing a translated or cropped
+-    // path rounds differently, so a partial repaint would differ from a full one.
+-    let mut mask_buffer = vec![0u8; path_width * path_height];
+-    Mask::new(commands)
+-        .size(path_width as u32, path_height as u32)
+-        .style(style)
+-        .render_into(&mut mask_buffer, None);
++    // Only the part of the element the path actually covers is rasterised and
++    // scanned: a short arc on a large dial is a small mask, not a dial-sized
++    // one. The placement is in whole pixels, so the coverage is the same as
++    // that of a mask of the full element.
++    let (mask_buffer, placement) = Mask::new(commands).style(style).render();
++    if placement.width == 0 || placement.height == 0 {
++        return;
++    }
+ 
+-    for clip_geometry in region.iter_box().map(|r| r.to_rect()) {
++    // `region.iter()` and not `iter_box()`: the boxes of a region may overlap,
++    // and a path drawn into each of them would be blended twice where they do.
++    for clip_geometry in region.iter().map(|(origin, size)| {
++        PhysicalRect::new(
++            euclid::point2(origin.x as i16, origin.y as i16),
++            euclid::size2(size.width as i16, size.height as i16),
++        )
++    }) {
+         clips.clear();
+         clips.extend(shape_clips(rounded_clips, &clip_geometry));
+         draw_mask(
+             &mask_buffer,
+-            (path_geometry.origin.x as isize, path_geometry.origin.y as isize, path_width),
++            (
++                path_geometry.origin.x as isize + placement.left as isize,
++                path_geometry.origin.y as isize + placement.top as isize,
++                placement.width as usize,
++            ),
+             &clip_geometry,
+             clips,
+             paint,
+             buffer,
++            Rows::All,
+         );
+     }
+ }
+ 
++/// Which lines of the screen a call to [`draw_mask`] draws.
++#[derive(Clone, Copy)]
++enum Rows {
++    All,
++    /// Every `WORKERS`-th line, starting with this one: a worker's share.
++    Share(usize),
++}
++
++impl Rows {
++    fn has(self, line: usize) -> bool {
++        match self {
++            Rows::All => true,
++            Rows::Share(worker) => line % crate::parallel::WORKERS == worker,
++        }
++    }
++}
++
++/// A path whose drawing was put off, so that it can be drawn together with
++/// the paths that follow it (see [`draw_jobs`]). It has everything that the
++/// drawing needs, and nothing that refers to the item it came from.
++pub(crate) struct PathJob {
++    commands: Vec<Command>,
++    style: JobStyle,
++    /// Screen position of the path's element.
++    origin: (isize, isize),
++    /// The pieces of the screen to draw into. They do not overlap.
++    clips: Vec<PhysicalRect>,
++    paint: Paint,
++}
++
++enum JobStyle {
++    Fill(Fill),
++    Stroke {
++        width: f32,
++        cap: Cap,
++        join: Join,
++        miter_limit: f32,
++        dash_array: Vec<f32>,
++        dash_offset: f32,
++    },
++}
++
++impl PathJob {
++    /// `None` when there is nothing to draw.
++    fn new(
++        commands: Vec<Command>,
++        path_geometry: &PhysicalRect,
++        region: &PhysicalRegion,
++        paint: Paint,
++        style: JobStyle,
++    ) -> Option<Self> {
++        if path_geometry.size.width <= 0 || path_geometry.size.height <= 0 {
++            return None;
++        }
++        // `region.iter()` and not `iter_box()`: see `render_path_with_style`.
++        let clips: Vec<PhysicalRect> = region
++            .iter()
++            .map(|(origin, size)| {
++                PhysicalRect::new(
++                    euclid::point2(origin.x as i16, origin.y as i16),
++                    euclid::size2(size.width as i16, size.height as i16),
++                )
++            })
++            .collect();
++        if clips.is_empty() {
++            return None;
++        }
++        Some(Self {
++            commands,
++            style,
++            origin: (path_geometry.origin.x as isize, path_geometry.origin.y as isize),
++            clips,
++            paint,
++        })
++    }
++
++    pub(crate) fn filled(
++        commands: Vec<Command>,
++        path_geometry: &PhysicalRect,
++        region: &PhysicalRegion,
++        paint: Paint,
++        fill_rule: i_slint_core::items::FillRule,
++    ) -> Option<Self> {
++        Self::new(commands, path_geometry, region, paint, JobStyle::Fill(zeno_fill(fill_rule)))
++    }
++
++    pub(crate) fn stroked(
++        commands: Vec<Command>,
++        path_geometry: &PhysicalRect,
++        region: &PhysicalRegion,
++        paint: Paint,
++        stroke: StrokeStyle<'_>,
++    ) -> Option<Self> {
++        let style = JobStyle::Stroke {
++            width: stroke.width,
++            cap: zeno_cap(stroke.line_cap),
++            join: zeno_join(stroke.line_join),
++            miter_limit: stroke.miter_limit,
++            dash_array: stroke.dash_array.to_vec(),
++            dash_offset: stroke.dash_offset,
++        };
++        Self::new(commands, path_geometry, region, paint, style)
++    }
++
++    /// The path's coverage, and where it lies relative to the element.
++    fn rasterize(&self) -> (Vec<u8>, zeno::Placement) {
++        let style = match &self.style {
++            JobStyle::Fill(fill) => Style::Fill(*fill),
++            JobStyle::Stroke { width, cap, join, miter_limit, dash_array, dash_offset } => {
++                let mut stroke = Stroke::new(*width);
++                stroke
++                    .cap(*cap)
++                    .join(*join)
++                    .miter_limit(*miter_limit)
++                    .dash(dash_array, *dash_offset);
++                Style::Stroke(stroke)
++            }
++        };
++        Mask::new(&self.commands[..]).style(style).render()
++    }
++}
++
++/// Draw `jobs` into `buffer`, in order, on two cores when the application has
++/// provided for that (see [`crate::parallel`]).
++///
++/// The masks are independent of one another, so the two workers take them from
++/// one list as they come. The painting is not -- paths overlap, and are blended
++/// over one another in order -- so there each worker paints all of the paths,
++/// in order, but only into its own lines of the screen.
++#[allow(unsafe_code)]
++pub(crate) fn draw_jobs<T: TargetPixel>(
++    jobs: &[PathJob],
++    buffer: &mut impl crate::target_pixel_buffer::TargetPixelBuffer<TargetPixel = T>,
++) {
++    use crate::parallel::{Lines, Shared, Slot};
++    use core::sync::atomic::{AtomicUsize, Ordering};
++
++    // Safety: the workers only read the jobs. What is not `Sync` in them is
++    // the reference-counted list of gradient stops, which they neither clone
++    // nor drop.
++    let jobs = unsafe { Shared::new(jobs) };
++
++    let masks: Vec<Slot<(Vec<u8>, zeno::Placement)>> =
++        jobs.get().iter().map(|_| Slot::empty()).collect();
++    let next = AtomicUsize::new(0);
++    crate::parallel::run(&|_worker| {
++        loop {
++            let index = next.fetch_add(1, Ordering::Relaxed);
++            let Some(job) = jobs.get().get(index) else { break };
++            // Safety: `index` was handed out once, so to this worker only.
++            unsafe { masks[index].fill(job.rasterize()) };
++        }
++    });
++    let masks: Vec<(Vec<u8>, zeno::Placement)> = masks
++        .into_iter()
++        .map(|slot| slot.into_inner().expect("every mask was rasterized"))
++        .collect();
++
++    // The lines that any of the paths can touch, fetched from the buffer here
++    // because the buffer itself cannot be shared.
++    let total_lines = buffer.num_lines();
++    let all_clips = || jobs.get().iter().flat_map(|job| job.clips.iter());
++    let first = all_clips().map(|clip| clip.min_y().max(0) as usize).min().unwrap_or(0);
++    let end = all_clips()
++        .map(|clip| (clip.max_y().max(0) as usize).min(total_lines))
++        .max()
++        .unwrap_or(0);
++    if first >= end {
++        return;
++    }
++    let lines: Vec<(*mut T, usize)> = (first..end)
++        .map(|line| {
++            let pixels = buffer.line_slice(line);
++            (pixels.as_mut_ptr(), pixels.len())
++        })
++        .collect();
++    // Safety: the pointers stay valid while `buffer` is borrowed, which is
++    // until this function returns, and each worker keeps to its own lines
++    // (`Rows::Share`).
++    let lines = unsafe { Shared::new(lines) };
++    let masks = &masks;
++
++    crate::parallel::run(&|worker| {
++        // Safety: as above.
++        let mut target = unsafe { Lines::new(lines.get(), first, total_lines) };
++        for (job, (mask, placement)) in jobs.get().iter().zip(masks) {
++            if placement.width == 0 || placement.height == 0 {
++                continue;
++            }
++            for clip in &job.clips {
++                draw_mask(
++                    mask,
++                    (
++                        job.origin.0 + placement.left as isize,
++                        job.origin.1 + placement.top as isize,
++                        placement.width as usize,
++                    ),
++                    clip,
++                    &[],
++                    &job.paint,
++                    &mut target,
++                    Rows::Share(worker),
++                );
++            }
++        }
++    });
++}
++
++fn zeno_fill(fill_rule: i_slint_core::items::FillRule) -> Fill {
++    match fill_rule {
++        i_slint_core::items::FillRule::Evenodd => Fill::EvenOdd,
++        i_slint_core::items::FillRule::Nonzero | _ => Fill::NonZero,
++    }
++}
++
++fn zeno_cap(cap: i_slint_core::items::LineCap) -> Cap {
++    match cap {
++        i_slint_core::items::LineCap::Round => Cap::Round,
++        i_slint_core::items::LineCap::Square => Cap::Square,
++        i_slint_core::items::LineCap::Butt | _ => Cap::Butt,
++    }
++}
++
++fn zeno_join(join: i_slint_core::items::LineJoin) -> Join {
++    match join {
++        i_slint_core::items::LineJoin::Round => Join::Round,
++        i_slint_core::items::LineJoin::Bevel => Join::Bevel,
++        i_slint_core::items::LineJoin::Miter | _ => Join::Miter,
++    }
++}
++
+ /// Draws `mask` within `clip_geometry`.
+ /// `mask` is `(x, y, width)`: the screen position of its top left corner and its row length.
+ fn draw_mask<T: TargetPixel>(
+@@ -119,16 +363,20 @@
+     clips: &[ShapeClip],
+     paint: &Paint,
+     buffer: &mut impl crate::target_pixel_buffer::TargetPixelBuffer<TargetPixel = T>,
++    rows: Rows,
+ ) {
+     let mask_height = mask_buffer.len() / mask_width;
+-    let x_start = (clip_geometry.min_x() as isize).max(mask_x_origin).max(0);
+-    let x_end = (clip_geometry.max_x() as isize)
+-        .min(mask_x_origin + mask_width as isize)
+-        .min(buffer.line_slice(0).len() as isize);
+     let y_start = (clip_geometry.min_y() as isize).max(mask_y_origin).max(0);
+     let y_end = (clip_geometry.max_y() as isize)
+         .min(mask_y_origin + mask_height as isize)
+         .min(buffer.num_lines() as isize);
++    if y_start >= y_end {
++        return;
++    }
++    let x_start = (clip_geometry.min_x() as isize).max(mask_x_origin).max(0);
++    let x_end = (clip_geometry.max_x() as isize)
++        .min(mask_x_origin + mask_width as isize)
++        .min(buffer.line_slice(y_start as usize).len() as isize);
+     if x_start >= x_end {
+         return;
+     }
+@@ -139,6 +387,9 @@
+     let mut clipped_row = vec![0u8; if clips.is_empty() { 0 } else { x_end - x_start }];
+ 
+     for screen_y in y_start..y_end {
++        if !rows.has(screen_y) {
++            continue;
++        }
+         let row_start = (screen_y as isize - mask_y_origin) as usize * mask_width + mask_x;
+         let mut mask_row = &mask_buffer[row_start..row_start + (x_end - x_start)];
+         if let Some(line_clip) = LineClip::new(
+@@ -163,8 +414,15 @@
+ 
+         match paint {
+             Paint::Solid(color) => {
+-                for (pixel, &coverage) in line[x_start..x_end].iter_mut().zip(mask_row) {
+-                    if coverage > 0 {
++                let line = &mut line[x_start..x_end];
++                let mut next = 0;
++                while let Some(start) = next_covered(mask_row, next) {
++                    let end = mask_row[start..]
++                        .iter()
++                        .position(|&c| c == 0)
++                        .map_or(mask_row.len(), |len| start + len);
++                    for (pixel, &coverage) in line[start..end].iter_mut().zip(&mask_row[start..end])
++                    {
+                         // Scale all color components by coverage to maintain premultiplication
+                         let coverage = coverage as u16;
+                         let alpha_color = PremultipliedRgbaColor {
+@@ -175,13 +433,13 @@
+                         };
+                         T::blend(pixel, alpha_color);
+                     }
++                    next = end;
+                 }
+             }
+             Paint::Gradient(gradients) => {
+                 let line_number = PhysicalLength::new(screen_y as i16);
+                 let mut run_end = 0;
+-                while let Some(skipped) = mask_row[run_end..].iter().position(|&c| c > 0) {
+-                    let run_start = run_end + skipped;
++                while let Some(run_start) = next_covered(mask_row, run_end) {
+                     let opaque = mask_row[run_start] == u8::MAX;
+                     run_end = mask_row[run_start..]
+                         .iter()
+@@ -222,6 +480,22 @@
+     }
+ }
+ 
++/// The index of the first covered (non-zero) pixel of `mask_row` at or after `from`.
++///
++/// Most of a stroke's mask is empty -- an arc is a thin line in a large
++/// bounding box -- so the empty stretches are skipped a word at a time.
++fn next_covered(mask_row: &[u8], from: usize) -> Option<usize> {
++    let rest = mask_row.get(from..)?;
++    let (head, words, tail) = bytemuck::pod_align_to::<u8, u32>(rest);
++    if let Some(i) = head.iter().position(|&c| c != 0) {
++        return Some(from + i);
++    }
++    let empty_words = words.iter().position(|&w| w != 0).unwrap_or(words.len());
++    let skipped = head.len() + empty_words * 4;
++    let _ = tail;
++    rest[skipped..].iter().position(|&c| c != 0).map(|i| from + skipped + i)
++}
++
+ /// `coverage(x)` is 0 to 255.
+ /// `draw` draws the gradient for a sub-range of `range` into a cleared scratch buffer.
+ fn blend_with_coverage<T: TargetPixel>(

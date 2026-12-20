@@ -38,4 +38,19 @@ Some bundled assets originate elsewhere:
   is not bundled; the code here is original and MIT like the rest of the
   source.
 
+- **Slint crates, modified** (`esp32p4/vendor/i-slint-core`,
+  `esp32p4/vendor/i-slint-renderer-software`) are the crates of those names,
+  version 1.19.1, from crates.io, with the changes that
+  `esp32p4/vendor/README.md` describes and the two `.patch` files hold. They
+  remain under Slint's licenses, **GPL-3.0-only OR
+  LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0** (the
+  texts are in each crate's `LICENSES/`). The ESP32 targets build with them;
+  the MIT license of this repository does not cover them.
+
+- **Display drivers** (`esp32p4/components/esp_lcd_lt8912b`, Espressif's
+  LT8912B driver 0.2.1 as vendored by Olimex's ESP32-P4-PC demo, and
+  `esp32s3/components/esp_lcd_sh8601`, Espressif's SH8601 driver 1.0.0 as
+  copied in Waveshare's examples) remain under the **Apache License 2.0**
+  (`license.txt` in each directory).
+
 - [Slint](https://slint.dev/) provides the UI toolkit. See its own licensing.

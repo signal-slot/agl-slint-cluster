@@ -1,0 +1,16 @@
+[build]
+target = "xtensa-esp32s3-espidf"
+
+[target.xtensa-esp32s3-espidf]
+linker = "ldproxy"
+# No `runner`: flashing needs the bootloader this build produced, whose path
+# cargo cannot name. Use ./flash.sh.
+rustflags = ["--cfg", "espidf_time64"]
+
+[unstable]
+build-std = ["std", "panic_abort"]
+
+[env]
+MCU = "esp32s3"
+# The same ESP-IDF as ../esp32p4.
+ESP_IDF_VERSION = "v5.5.5"

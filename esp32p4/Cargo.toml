@@ -1,0 +1,64 @@
+[package]
+name = "agl-slint-cluster-esp32p4"
+version = "0.1.0"
+edition = "2024"
+description = "The Slint instrument cluster on an Olimex ESP32-P4-PC, rendered in software to HDMI"
+license = "MIT"
+repository = "https://github.com/signal-slot/agl-slint-cluster"
+authors = ["Tasuku Suzuki <tasuku.suzuki@signal-slot.co.jp>"]
+publish = false
+
+# A separate crate, not a member of ../rust: it builds for another target, with
+# another toolchain, and none of the Linux dependencies (SocketCAN, gRPC, ...).
+[workspace]
+
+[dependencies]
+# Slint WITHOUT its `std` feature, although this is a std target (ESP-IDF).
+# `std` would pull the system-font stack (fontique, parley) into the software
+# renderer; there are no system fonts on the board, the glyphs are pre-rendered
+# at build time instead. `software-renderer-path` draws the dial arcs and ticks.
+slint = { version = "1.19.0", default-features = false, features = [
+    "compat-1-18",
+    "renderer-software",
+    "software-renderer-path",
+    "libm",
+    "unsafe-single-threaded",
+] }
+# Not used by name: this only switches on the renderer's `experimental` API
+# (rendering into a `TargetPixelBuffer`), which `slint` re-exports but has no
+# feature for. main.rs needs its background hook for the layers.
+i-slint-renderer-software = { version = "=1.19.1", default-features = false, features = ["experimental"] }
+# Raw ESP-IDF bindings; `binstart` provides the app_main -> main() entry point.
+esp-idf-sys = { version = "0.39", features = ["binstart"] }
+
+[build-dependencies]
+slint-build = { version = "1.19.0", features = ["sdf-fonts"] }
+embuild = "0.33"
+
+[profile.dev]
+# The software renderer is unusable unoptimised on a 360 MHz core.
+opt-level = 3
+debug = true
+
+[profile.release]
+opt-level = 3
+codegen-units = 1
+lto = true
+debug = true   # symbols stay in the ELF; they are not flashed
+
+# ESP-IDF itself is downloaded and built by esp-idf-sys, into .embuild/ here.
+[package.metadata.esp-idf-sys]
+esp_idf_tools_install_dir = "workspace"
+esp_idf_sdkconfig_defaults = ["sdkconfig.defaults"]
+
+# The HDMI bring-up is C (it is all esp_lcd configuration macros), wrapped in
+# three functions that main.rs calls.
+[[package.metadata.esp-idf-sys.extra_components]]
+component_dirs = ["components"]
+bindings_header = "components/hdmi/include/hdmi.h"
+
+# Slint's software renderer and core with four changes to what a moving Path
+# makes the renderer repaint (vendor/README.md).
+[patch.crates-io]
+i-slint-renderer-software = { path = "vendor/i-slint-renderer-software" }
+i-slint-core = { path = "vendor/i-slint-core" }

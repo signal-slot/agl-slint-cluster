@@ -1,0 +1,65 @@
+[package]
+name = "agl-slint-cluster-esp32s3"
+version = "0.1.0"
+edition = "2024"
+description = "The Slint instrument cluster on a Waveshare ESP32-S3-AMOLED-1.91, rendered in software"
+license = "MIT"
+repository = "https://github.com/signal-slot/agl-slint-cluster"
+authors = ["Tasuku Suzuki <tasuku.suzuki@signal-slot.co.jp>"]
+publish = false
+
+# A separate crate, not a member of ../rust: it builds for another target, with
+# another toolchain, and none of the Linux dependencies (SocketCAN, gRPC, ...).
+[workspace]
+
+[dependencies]
+# Slint WITHOUT its `std` feature, although this is a std target (ESP-IDF).
+# `std` would pull the system-font stack (fontique, parley) into the software
+# renderer; there are no system fonts on the board, the glyphs are pre-rendered
+# at build time instead. `software-renderer-path` draws the dial arcs and ticks.
+slint = { version = "1.19.0", default-features = false, features = [
+    "compat-1-18",
+    "renderer-software",
+    "software-renderer-path",
+    "libm",
+    "unsafe-single-threaded",
+] }
+# Not used by name: this only switches on the renderer's `experimental` API
+# (rendering into a `TargetPixelBuffer`), which `slint` re-exports but has no
+# feature for. main.rs needs its background hook for the layers.
+i-slint-renderer-software = { version = "=1.19.1", default-features = false, features = ["experimental"] }
+# Raw ESP-IDF bindings; `binstart` provides the app_main -> main() entry point.
+esp-idf-sys = { version = "0.39", features = ["binstart"] }
+
+[build-dependencies]
+slint-build = { version = "1.19.0", features = ["sdf-fonts"] }
+embuild = "0.33"
+
+[profile.dev]
+# The software renderer is unusable unoptimised on a 240 MHz core.
+opt-level = 3
+debug = true
+
+[profile.release]
+opt-level = 3
+codegen-units = 1
+lto = true
+debug = true   # symbols stay in the ELF; they are not flashed
+
+# ESP-IDF itself is downloaded and built by esp-idf-sys.
+[package.metadata.esp-idf-sys]
+# One ESP-IDF for both boards: the one ../esp32p4 installed.
+esp_idf_tools_install_dir = "custom:../esp32p4/.embuild/espressif"
+esp_idf_sdkconfig_defaults = ["sdkconfig.defaults"]
+
+# The panel and the battery's ADC are brought up in C (esp_lcd configuration
+# macros), behind three functions that main.rs calls.
+[[package.metadata.esp-idf-sys.extra_components]]
+component_dirs = ["components"]
+bindings_header = "components/board/include/board.h"
+
+# Slint's software renderer and core with four changes to what a moving Path
+# makes the renderer repaint (../esp32p4/vendor/README.md).
+[patch.crates-io]
+i-slint-renderer-software = { path = "../esp32p4/vendor/i-slint-renderer-software" }
+i-slint-core = { path = "../esp32p4/vendor/i-slint-core" }

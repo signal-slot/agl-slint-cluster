@@ -42,3 +42,23 @@ export global Theme {
     out property <length> right-cx: root.canvas-width - root.left-cx;
     out property <length> right-cy: 325px;
 }
+
+// Which part of the cluster is drawn. Normally all of it, in one go.
+//
+// A target that renders in software cannot afford to redraw the backdrop, the
+// graduations and every label for each frame of a moving dial, so it draws the
+// cluster as three layers instead: what never changes and lies under the
+// moving parts (`below`), the moving parts (`live`), and what never changes
+// and lies over them (`above` -- the graduations cross the arcs). It renders
+// `below` and `above` once, keeps the pixels, and then renders only `live`
+// between them (see esp32p4/). Every item in AppWindow belongs to one layer:
+// the fixed ones exist only `if` their layer is drawn, so that a frame of the
+// live layer does not walk past two hundred items that are not there to be
+// seen; the live ones are only hidden while a fixed layer is rendered.
+export global RenderPass {
+    // 0: everything. 1: `below` only. 2: `live` only. 3: `above` only.
+    in property <int> pass: 0;
+    out property <bool> below: root.pass == 0 || root.pass == 1;
+    out property <bool> live: root.pass == 0 || root.pass == 2;
+    out property <bool> above: root.pass == 0 || root.pass == 3;
+}

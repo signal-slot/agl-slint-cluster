@@ -70,29 +70,42 @@ export component TickRing inherits Rectangle {
     // ticks every frame.
     cache-rendering-hint: true;
 
-    property <float> r: root.radius / 0.94px;
-
     for i in root.count: Path {
         property <float> a: root.start-angle + root.sweep * i / (root.count - 1);
         property <bool> is-major: Math.mod(i, root.major-every) == 0;
-        property <float> len: (self.is-major ? root.major-length : root.minor-length) / 0.94px;
+        property <length> len: self.is-major ? root.major-length : root.minor-length;
+        // The two ends of the tick, in the ring's own coordinates.
+        property <length> x0: root.width / 2 + (root.radius - self.len) * Math.sin(self.a * 1deg);
+        property <length> y0: root.height / 2 - (root.radius - self.len) * Math.cos(self.a * 1deg);
+        property <length> x1: root.width / 2 + root.radius * Math.sin(self.a * 1deg);
+        property <length> y1: root.height / 2 - root.radius * Math.cos(self.a * 1deg);
+        // Room for the stroke around the centre line.
+        property <length> margin: 3px;
 
-        width: 100%;
-        height: 100%;
-        viewbox-x: -(root.width / 0.94px) / 2;
-        viewbox-y: -(root.height / 0.94px) / 2;
-        viewbox-width: root.width / 0.94px;
-        viewbox-height: root.height / 0.94px;
+        // Each tick is only as large as the tick itself. A Path the size of
+        // the whole ring draws the same line, but the software renderer
+        // rasterises a Path over its full element, so that costs a ring-sized
+        // mask per tick -- most of a frame on a microcontroller.
+        x: Math.min(self.x0, self.x1) - self.margin;
+        y: Math.min(self.y0, self.y1) - self.margin;
+        width: Math.abs(self.x1 - self.x0) + 2 * self.margin;
+        height: Math.abs(self.y1 - self.y0) + 2 * self.margin;
+        // The viewbox is that same rectangle in pixels, so the coordinates
+        // below are plain positions in the ring.
+        viewbox-x: self.x / 1px;
+        viewbox-y: self.y / 1px;
+        viewbox-width: self.width / 1px;
+        viewbox-height: self.height / 1px;
         stroke: self.is-major ? root.major-color : root.minor-color;
         stroke-width: self.is-major ? 2.34px : 1.41px;
 
         MoveTo {
-            x: (root.r - parent.len) * Math.sin(parent.a * 1deg);
-            y: -(root.r - parent.len) * Math.cos(parent.a * 1deg);
+            x: parent.x0 / 1px;
+            y: parent.y0 / 1px;
         }
         LineTo {
-            x: root.r * Math.sin(parent.a * 1deg);
-            y: -root.r * Math.cos(parent.a * 1deg);
+            x: parent.x1 / 1px;
+            y: parent.y1 / 1px;
         }
     }
 }

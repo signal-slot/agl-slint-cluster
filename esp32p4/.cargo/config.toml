@@ -1,0 +1,16 @@
+[build]
+target = "riscv32imafc-esp-espidf"
+
+[target.riscv32imafc-esp-espidf]
+linker = "ldproxy"
+# No `runner`: flashing needs the bootloader this build produced, whose path
+# cargo cannot name. Use ./flash.sh.
+rustflags = ["--cfg", "espidf_time64"]
+
+[unstable]
+build-std = ["std", "panic_abort"]
+
+[env]
+MCU = "esp32p4"
+# The version Olimex validated the ESP32-P4-PC with (>=5.5.3,<5.6.0).
+ESP_IDF_VERSION = "v5.5.5"

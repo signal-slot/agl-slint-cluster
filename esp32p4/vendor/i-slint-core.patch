@@ -1,0 +1,146 @@
+--- a/items/path.rs
++++ b/items/path.rs
+@@ -147,10 +147,37 @@
+     fn bounding_rect(
+         self: core::pin::Pin<&Self>,
+         _window_adapter: &Rc<dyn WindowAdapter>,
+-        _self_rc: &ItemRc,
++        self_rc: &ItemRc,
+         geometry: LogicalRect,
+     ) -> LogicalRect {
+-        geometry
++        // Only the part of the element that the path covers: this is what a
++        // partial renderer repaints when the path changes. A short arc in a
++        // large element is a small rectangle, not the whole element.
++        //
++        // The partial renderer asks for this on every frame and for every
++        // item, so the answer is kept for as long as what it depends on stays
++        // the same.
++        let key = PathBoundsKey {
++            elements: self.elements(),
++            size: geometry.size,
++            stroke_width: self.stroke_width(),
++            viewbox: [
++                self.viewbox_x(),
++                self.viewbox_y(),
++                self.viewbox_width(),
++                self.viewbox_height(),
++            ],
++            fit: self.fit(),
++        };
++        let cache = &self.fitted_path.get_or_init(Default::default).1;
++        if let Some((cached_key, bounds)) = cache.borrow().as_ref()
++            && *cached_key == key
++        {
++            return bounds.translate(geometry.origin.to_vector());
++        }
++        let bounds = self.covered_rect(self_rc, geometry.size);
++        *cache.borrow_mut() = Some((key, bounds));
++        bounds.translate(geometry.origin.to_vector())
+     }
+ 
+     fn clips_children(self: core::pin::Pin<&Self>) -> bool {
+@@ -159,6 +186,34 @@
+ }
+ 
+ impl Path {
++    /// The part of the element (of the given size, at the origin) that the
++    /// stroked or filled path covers.
++    fn covered_rect(self: Pin<&Self>, self_rc: &ItemRc, size: LogicalSize) -> LogicalRect {
++        let element = LogicalRect::from_size(size);
++        let Some((offset, events)) = self.fitted_path_events(self_rc) else {
++            return element;
++        };
++        let bounds = lyon_algorithms::aabb::bounding_box(events.iter());
++        if bounds.min.x > bounds.max.x || bounds.min.y > bounds.max.y {
++            return element;
++        }
++        // Room for the stroke (joins and caps included) and anti-aliasing.
++        let margin = self.stroke_width().get() + 1 as Coord;
++        let path_rect = LogicalRect::new(
++            euclid::point2(
++                offset.x + bounds.min.x as Coord - margin,
++                offset.y + bounds.min.y as Coord - margin,
++            ),
++            euclid::size2(
++                bounds.width() as Coord + 2 as Coord * margin,
++                bounds.height() as Coord + 2 as Coord * margin,
++            ),
++        );
++        // Nothing is repainted outside the element, and a path that
++        // degenerated to nothing is still an (empty) part of it.
++        path_rect.intersection(&element).unwrap_or_default()
++    }
++
+     /// Returns an iterator of the events of the path and an offset, so that the
+     /// shape fits into the width/height of the path while respecting the stroke
+     /// width.
+@@ -226,5 +281,17 @@
+         Path::FIELD_OFFSETS.cached_rendering_data().as_unpinned_projection();
+ }
+ 
++/// What [`Path::covered_rect`] depends on.
++#[derive(PartialEq)]
++struct PathBoundsKey {
++    elements: PathData,
++    size: LogicalSize,
++    stroke_width: LogicalLength,
++    viewbox: [f32; 4],
++    fit: ImageFit,
++}
++
++/// The path fitted for sampling, and the rectangle it covers with what that
++/// was computed from.
+ #[derive(Default)]
+-struct FittedPathInner(RefCell<Option<FittedPath>>);
++struct FittedPathInner(RefCell<Option<FittedPath>>, RefCell<Option<(PathBoundsKey, LogicalRect)>>);
+--- a/partial_renderer.rs
++++ b/partial_renderer.rs
+@@ -270,7 +270,11 @@
+ 
+ impl DirtyRegion {
+     /// The maximum number of rectangles that can be stored in a DirtyRegion
+-    pub const MAX_COUNT: usize = 3;
++    ///
++    /// Three merge too eagerly for a window with more than three places that
++    /// change at once: every further one stretches a rectangle across the
++    /// space in between, and all of that is repainted.
++    pub const MAX_COUNT: usize = 8;
+ 
+     /// An iterator over the part of the region (they can overlap)
+     pub fn iter(&self) -> impl Iterator<Item = euclid::Box2D<Coord, LogicalPx>> + '_ {
+@@ -309,12 +313,28 @@
+             self.rectangles[self.count] = b;
+             self.count += 1;
+         } else {
+-            let best_merge = (0..self.count)
+-                .map(|i| (i, self.rectangles[i].union(&b).area() - self.rectangles[i].area()))
+-                .min_by(|a, b| PartialOrd::partial_cmp(&a.1, &b.1).unwrap())
+-                .expect("There should always be rectangles")
+-                .0;
+-            self.rectangles[best_merge] = self.rectangles[best_merge].union(&b);
++            // One box too many: merge the two that waste the least area by
++            // becoming one. That may be two of the boxes already here, which
++            // keeps distant parts of the window apart -- always merging the
++            // new box into an old one grows a box across the window as soon
++            // as the first three boxes happen to be neighbours.
++            let boxes = |i: usize| if i < Self::MAX_COUNT { self.rectangles[i] } else { b };
++            let mut best = (0, 1, Coord::MAX);
++            for i in 0..Self::MAX_COUNT {
++                for j in i + 1..=Self::MAX_COUNT {
++                    let (bi, bj) = (boxes(i), boxes(j));
++                    let waste = bi.union(&bj).area() - bi.area() - bj.area();
++                    if waste < best.2 {
++                        best = (i, j, waste);
++                    }
++                }
++            }
++            let (i, j, _) = best;
++            let merged = boxes(i).union(&boxes(j));
++            self.rectangles[i] = merged;
++            if j < Self::MAX_COUNT {
++                self.rectangles[j] = b;
++            }
+         }
+     }
+ 

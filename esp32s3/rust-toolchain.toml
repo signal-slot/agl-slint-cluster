@@ -1,0 +1,5 @@
+# xtensa-esp32s3-espidf is not a target of upstream Rust: it takes Espressif's
+# toolchain (`espup install`), with std built from source (-Zbuild-std, see
+# .cargo/config.toml).
+[toolchain]
+channel = "esp"

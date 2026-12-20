@@ -1,0 +1,6 @@
+# riscv32imafc-esp-espidf is a tier-3 target: no prebuilt std, so it is built
+# from source (-Zbuild-std, see .cargo/config.toml). Espressif's toolchain
+# (`espup install`) keeps its std in step with ESP-IDF; plain nightly does not
+# always (nightly-2026-11-20's std does not compile for espidf).
+[toolchain]
+channel = "esp"

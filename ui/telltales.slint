@@ -26,7 +26,10 @@ export component Telltale inherits Rectangle {
     height: root.icon-size * 1.75;
     // Instant on/off (no fade -- a warning lamp must not look delayed), while
     // keeping the layout slot so lit lamps never shift the others.
-    opacity: root.level > 0 ? 1 : 0;
+    // (Written with min() rather than `level > 0 ? 1 : 0`: the Xtensa back end
+    // of the compiler -- the ESP32-S3 target -- cannot compile a choice between
+    // the two float constants 0 and 1.)
+    opacity: Math.min(1, root.level);
 
     // Soft halo, so a lit lamp reads as glowing rather than pasted on.
     Rectangle {

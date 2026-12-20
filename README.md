@@ -18,7 +18,9 @@ target keeps its own thin application layer:
 ui/          shared, language-agnostic UI (.slint + assets) -- the design lives here
 can/         the CAN frame layout as a DBC, shared by every target (see docs/can.md)
 docs/        the CAN and Kuksa/VSS interfaces of the cluster
-rust/        Linux / AGL application (this is what builds today)
+rust/        Linux / AGL application
+esp32p4/     Rust on ESP-IDF, for the Olimex ESP32-P4-PC (HDMI, software rendering)
+esp32s3/     the same for the Waveshare ESP32-S3-AMOLED-1.91 (536x240 AMOLED, LiPo)
 zephyr/      C++ on Zephyr RTOS            (planned)
 baremetal/   no_std Rust on an MCU, e.g. Pico 2 / RP2350 (planned)
 ```

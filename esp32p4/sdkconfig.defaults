@@ -1,0 +1,35 @@
+# Olimex ESP32-P4-PC: ESP32-P4NRW32 (chip revision < 3), 16 MB flash, 32 MB PSRAM.
+# Memory settings follow Olimex's p4_board_demo.
+CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+# (The partition table is not set here: espflash writes partitions.csv itself,
+# see .cargo/config.toml.)
+# (The partition table is partitions.csv, written by espflash: see .cargo/config.toml.)
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_MODE_HEX=y
+CONFIG_SPIRAM_SPEED_200M=y
+# The two HDMI frame buffers (2.7 MB each) and Slint's heap live in PSRAM.
+CONFIG_SPIRAM_USE_MALLOC=y
+
+# The console is the USB-C port (USB Serial/JTAG), which is also how it flashes.
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
+
+# The whole UI is rendered by the CPU.
+CONFIG_COMPILER_OPTIMIZATION_PERF=y
+CONFIG_FREERTOS_HZ=1000
+# Slint renders the item tree recursively, from the main task.
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=65536
+
+# The flash is read at 40 MHz DIO, far too slow to fetch the backdrop (and the
+# renderer's code) from on every frame: run from a copy in the 200 MHz PSRAM.
+CONFIG_SPIRAM_XIP_FROM_PSRAM=y
+# The renderer reads and writes megabytes of PSRAM per frame.
+# (512 KB would leave too little internal RAM: the cache is carved out of it.)
+CONFIG_CACHE_L2_CACHE_256KB=y
+CONFIG_CACHE_L2_CACHE_LINE_128B=y
+# Internal RAM (some 370 KB) is for small things that are touched all the time;
+# everything of 256 bytes and more goes to PSRAM. With the default (16 KB) the
+# internal RAM fills up as the UI is created and the layers are rendered, and
+# from then on every allocation first fails there: frames took a fifth longer.
+# With everything in PSRAM they take a tenth longer.
+CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=256
